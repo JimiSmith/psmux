@@ -84,10 +84,15 @@ pub fn active_pane_mut<'a>(node: &'a mut Node, path: &Vec<usize>) -> Option<&'a 
     match cur { Node::Leaf(p) => Some(p), _ => None }
 }
 
-pub fn replace_leaf_with_split(node: &mut Node, path: &Vec<usize>, kind: LayoutKind, new_leaf: Node) {
+pub fn replace_leaf_with_split(node: &mut Node, path: &Vec<usize>, kind: LayoutKind, new_leaf: Node, before: bool) {
     if path.is_empty() {
         let old = std::mem::replace(node, Node::Split { kind, sizes: vec![50,50], children: vec![] });
-        if let Node::Split { children, .. } = node { children.push(old); children.push(new_leaf); }
+        // `before` (tmux -b) places the new pane at index 0 (left/top) instead
+        // of after the original.
+        if let Node::Split { children, .. } = node {
+            if before { children.push(new_leaf); children.push(old); }
+            else { children.push(old); children.push(new_leaf); }
+        }
         return;
     }
     let mut cur = node;
@@ -96,7 +101,10 @@ pub fn replace_leaf_with_split(node: &mut Node, path: &Vec<usize>, kind: LayoutK
             Node::Split { children, .. } => {
                 if depth == path.len()-1 {
                     let leaf = std::mem::replace(&mut children[idx], Node::Split { kind, sizes: vec![50,50], children: vec![] });
-                    if let Node::Split { children: c, .. } = &mut children[idx] { c.push(leaf); c.push(new_leaf); }
+                    if let Node::Split { children: c, .. } = &mut children[idx] {
+                        if before { c.push(new_leaf); c.push(leaf); }
+                        else { c.push(leaf); c.push(new_leaf); }
+                    }
                     return;
                 } else { cur = &mut children[idx]; }
             }

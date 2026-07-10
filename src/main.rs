@@ -1442,6 +1442,7 @@ fn run_main() -> io::Result<()> {
                 // tmux template: "bc:de:F:fhIl:p:Pt:vZ"
                 let mut flag = "-v";
                 let mut detached = false;
+                let mut before = false;
                 let mut print_info = false;
                 let mut format_str: Option<String> = None;
                 let mut start_dir: Option<String> = None;
@@ -1466,7 +1467,8 @@ fn run_main() -> io::Result<()> {
                             "-v" => { flag = "-v"; }
                             "-d" => { detached = true; }
                             "-P" => { print_info = true; }
-                            "-b" | "-f" | "-I" | "-Z" => { /* ignored for compatibility */ }
+                            "-b" => { before = true; }
+                            "-f" | "-I" | "-Z" => { /* ignored for compatibility */ }
                             _ if a.starts_with('-') => { /* unknown flag, skip */ }
                             _ => { sw_positional.extend(cmd_args[i..].iter().map(|s| s.to_string())); break; }
                         }
@@ -1486,6 +1488,7 @@ fn run_main() -> io::Result<()> {
                 let cmd_arg = cmd_arg.as_str();
                 let mut cmd_line = format!("split-window {}", flag);
                 if detached { cmd_line.push_str(" -d"); }
+                if before { cmd_line.push_str(" -b"); }
                 if print_info { cmd_line.push_str(" -P"); }
                 if let Some(ref fmt) = format_str {
                     cmd_line.push_str(&format!(" -F \"{}\"", fmt.replace("\"", "\\\"")));
@@ -2675,11 +2678,13 @@ fn run_main() -> io::Result<()> {
                 // but preserved in PSMUX_TARGET_FULL env var.
                 let mut source_spec = String::new();
                 let mut horizontal = false;
+                let mut before = false;
                 let mut i = 1;
                 while i < cmd_args.len() {
                     match cmd_args[i].as_str() {
                         "-h" => horizontal = true,
                         "-v" => {} // vertical is default
+                        "-b" => before = true,
                         "-d" => {} // detach (ignored at CLI level)
                         "-s" => {
                             if let Some(t) = cmd_args.get(i + 1) {
@@ -2762,6 +2767,7 @@ fn run_main() -> io::Result<()> {
                         tp.window,
                         tp.pane,
                         horizontal,
+                        before,
                     ) {
                         Ok(()) => {}
                         Err(e) => {
@@ -2773,6 +2779,7 @@ fn run_main() -> io::Result<()> {
                     // Same-session join-pane: forward to server as before
                     let mut cmd = "join-pane".to_string();
                     if horizontal { cmd.push_str(" -h"); }
+                    if before { cmd.push_str(" -b"); }
                     if !source_spec.is_empty() { cmd.push_str(&format!(" -s {}", source_spec)); }
                     if !target_spec.is_empty() { cmd.push_str(&format!(" -t {}", target_spec)); }
                     cmd.push('\n');

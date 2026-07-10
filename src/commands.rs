@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::io::Write;
 use crate::types::{AppState, Mode, Action, FocusDir, LayoutKind, MenuItem, Menu, Node};
 use crate::tree::{compute_rects, kill_all_children, get_active_pane_id};
-use crate::pane::{create_window, split_active, kill_active_pane};
+use crate::pane::{create_window, split_active, split_active_with_command, kill_active_pane};
 use crate::copy_mode::{enter_copy_mode, scroll_copy_up, switch_with_copy_save, paste_latest,
     capture_active_pane, save_latest_buffer};
 use crate::session::{send_control_to_port, list_all_sessions_tree};
@@ -377,7 +377,7 @@ fn generate_show_options(app: &AppState) -> String {
 
 /// Local join-pane: extract source pane and graft into target window.
 fn join_pane_local(app: &mut AppState, src_win: Option<usize>, src_pane: Option<usize>,
-                   target_win: Option<usize>, target_pane: Option<usize>, horizontal: bool) {
+                   target_win: Option<usize>, target_pane: Option<usize>, horizontal: bool, before: bool) {
     // Resolve source/target display indices to Vec positions (default: active
     // window). win_pos honors gapped indices left by renumber-windows off.
     let src_pos = match src_win { Some(d) => app.win_pos(d), None => Some(app.active_idx) };
@@ -447,7 +447,7 @@ fn join_pane_local(app: &mut AppState, src_win: Option<usize>, src_pane: Option<
                     app.windows[tgt].active_path.clone()
                 };
                 let split_kind = if horizontal { LayoutKind::Horizontal } else { LayoutKind::Vertical };
-                crate::tree::replace_leaf_with_split(&mut app.windows[tgt].root, &tgt_path, split_kind, pane_node);
+                crate::tree::replace_leaf_with_split(&mut app.windows[tgt].root, &tgt_path, split_kind, pane_node, before);
                 app.active_idx = tgt;
             }
         } else {
@@ -932,7 +932,8 @@ pub fn execute_command_prompt(app: &mut AppState) -> io::Result<()> {
         }
         "split-window" | "splitw" | "split-pane" | "splitp" => {
             let kind = if parts.iter().any(|p| *p == "-h") { LayoutKind::Horizontal } else { LayoutKind::Vertical };
-            split_active(app, kind)?;
+            let before = parts.iter().any(|p| *p == "-b");
+            split_active_with_command(app, kind, None, None, None, before)?;
         }
         "kill-pane" | "killp" => { kill_active_pane(app)?; }
         "capture-pane" | "capturep" => { capture_active_pane(app)?; }
@@ -2019,6 +2020,7 @@ fn execute_command_string_single(app: &mut AppState, cmd: &str) -> io::Result<()
                 let _ = send_control_to_port(port, &format!("{}\n", cmd), &app.session_key);
             } else {
                 let horizontal = parts[1..].iter().any(|a| *a == "-h");
+                let before = parts[1..].iter().any(|a| *a == "-b");
                 let mut src_win: Option<usize> = None;
                 let mut src_pane: Option<usize> = None;
                 let mut tgt_win: Option<usize> = None;
@@ -2053,7 +2055,7 @@ fn execute_command_string_single(app: &mut AppState, cmd: &str) -> io::Result<()
                         .find(|a| a.parse::<usize>().is_ok())
                         .and_then(|s| s.parse::<usize>().ok());
                 }
-                join_pane_local(app, src_win, src_pane, tgt_win, tgt_pane, horizontal);
+                join_pane_local(app, src_win, src_pane, tgt_win, tgt_pane, horizontal, before);
             }
         }
         "join-pane" | "joinp" => {
@@ -2061,6 +2063,7 @@ fn execute_command_string_single(app: &mut AppState, cmd: &str) -> io::Result<()
                 let _ = send_control_to_port(port, &format!("{}\n", cmd), &app.session_key);
             } else {
                 let horizontal = parts[1..].iter().any(|a| *a == "-h");
+                let before = parts[1..].iter().any(|a| *a == "-b");
                 let mut src_win: Option<usize> = None;
                 let mut src_pane: Option<usize> = None;
                 let mut tgt_win: Option<usize> = None;
@@ -2095,7 +2098,7 @@ fn execute_command_string_single(app: &mut AppState, cmd: &str) -> io::Result<()
                         .find(|a| a.parse::<usize>().is_ok())
                         .and_then(|s| s.parse::<usize>().ok());
                 }
-                join_pane_local(app, src_win, src_pane, tgt_win, tgt_pane, horizontal);
+                join_pane_local(app, src_win, src_pane, tgt_win, tgt_pane, horizontal, before);
             }
         }
         "resize-window" | "resizew" => {

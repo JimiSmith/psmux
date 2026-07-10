@@ -141,7 +141,7 @@ fn split_with_dead_warm_pane_delivers_live_shell() {
     kill_warm_child(&mut wp);
     app.warm_pane = Some(wp);
 
-    split_active_with_command(&mut app, LayoutKind::Vertical, None, Some(&*pty), None)
+    split_active_with_command(&mut app, LayoutKind::Vertical, None, Some(&*pty), None, false)
         .expect("split");
 
     let win = &mut app.windows[0];

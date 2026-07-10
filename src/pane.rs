@@ -318,7 +318,7 @@ pub fn spawn_warm_pane(pty_system: &dyn portable_pty::PtySystem, app: &mut AppSt
 }
 
 pub fn split_active(app: &mut AppState, kind: LayoutKind) -> io::Result<()> {
-    split_active_with_command(app, kind, None, None, None)
+    split_active_with_command(app, kind, None, None, None, false)
 }
 
 /// Create a new window with a raw command (program + args, no shell wrapping)
@@ -388,7 +388,7 @@ const MIN_SPLIT_ROWS: u16 = 2;
 /// Minimum cols for a split to be allowed.
 const MIN_SPLIT_COLS: u16 = 10;
 
-pub fn split_active_with_command(app: &mut AppState, kind: LayoutKind, command: Option<&str>, pty_system_ref: Option<&dyn portable_pty::PtySystem>, start_dir: Option<&str>) -> io::Result<()> {
+pub fn split_active_with_command(app: &mut AppState, kind: LayoutKind, command: Option<&str>, pty_system_ref: Option<&dyn portable_pty::PtySystem>, start_dir: Option<&str>, before: bool) -> io::Result<()> {
     // ── Guard: refuse split if the active pane is too small ──────────
     // After splitting, each half gets roughly (dim / 2) - 1 (for the divider).
     // If that would be below MIN_PANE_DIM, deny the split to avoid crashing
@@ -484,9 +484,9 @@ pub fn split_active_with_command(app: &mut AppState, kind: LayoutKind, command: 
             }
             let new_leaf = Node::Leaf(new_pane);
             let win = &mut app.windows[app.active_idx];
-            replace_leaf_with_split(&mut win.root, &win.active_path, kind, new_leaf);
+            replace_leaf_with_split(&mut win.root, &win.active_path, kind, new_leaf, before);
             let mut new_path = win.active_path.clone();
-            new_path.push(1);
+            new_path.push(if before { 0 } else { 1 }); // new pane is child 0 when -b
             win.active_path = new_path;
             // Add new pane to MRU (most recent)
             crate::tree::touch_mru(&mut win.pane_mru, new_pane_id);
@@ -541,9 +541,9 @@ pub fn split_active_with_command(app: &mut AppState, kind: LayoutKind, command: 
     let new_leaf = Node::Leaf(Pane { master: pair.master, writer: pty_writer, child, term, last_rows: size.rows, last_cols: size.cols, id: split_pane_id, title: hostname_cached(), title_locked: false, child_pid, data_version, last_title_check: epoch, last_infer_title: epoch, dead: false, last_text_input: None, last_special_key: None, vt_bridge_cache: None, vti_mode_cache: None, mouse_input_cache: None, cursor_shape, bell_pending, cpr_pending, copy_state: None, pane_style: None, squelch_until: None, output_ring, spawned_at: Some(std::time::Instant::now()) });
     app.next_pane_id += 1;
     let win = &mut app.windows[app.active_idx];
-    replace_leaf_with_split(&mut win.root, &win.active_path, kind, new_leaf);
+    replace_leaf_with_split(&mut win.root, &win.active_path, kind, new_leaf, before);
     let mut new_path = win.active_path.clone();
-    new_path.push(1);
+    new_path.push(if before { 0 } else { 1 }); // new pane is child 0 when -b
     win.active_path = new_path;
     // Add new pane to MRU (most recent)
     crate::tree::touch_mru(&mut win.pane_mru, split_pane_id);

@@ -202,6 +202,7 @@ pub fn handle_pane_forward_inject(
     target_win: Option<usize>,
     target_pane: Option<usize>,
     horizontal: bool,
+    before: bool,
 ) {
     // Connect to the forwarding listener on the source session
     let fwd_addr = format!("127.0.0.1:{}", fwd_port);
@@ -299,6 +300,7 @@ pub fn handle_pane_forward_inject(
             &tgt_path,
             split_kind,
             Node::Leaf(proxy_pane),
+            before,
         );
         app.active_idx = tgt_idx;
     }

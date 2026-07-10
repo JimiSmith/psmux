@@ -937,6 +937,7 @@ match cmd {
     "split-window" | "splitw" | "split-pane" | "splitp" => {
         let kind = if args.iter().any(|a| *a == "-h") { LayoutKind::Horizontal } else { LayoutKind::Vertical };
         let detached = args.iter().any(|a| *a == "-d");
+        let before = args.iter().any(|a| *a == "-b");
         let print_info = args.iter().any(|a| *a == "-P");
         let format_str: Option<String> = extract_flag_value(&args, "-F").map(|s| s.trim_matches('"').to_string());
         let title: Option<String> = extract_flag_value(&args, "-T").map(|s| s.trim_matches('"').to_string());
@@ -956,7 +957,7 @@ match cmd {
             .map(|s| s.trim_matches('"').to_string());
         if print_info {
             let (rtx, rrx) = mpsc::channel::<String>();
-            let _ = tx.send(CtrlReq::SplitWindowPrint(kind, cmd_str, detached, start_dir, split_size, format_str, rtx, title));
+            let _ = tx.send(CtrlReq::SplitWindowPrint(kind, cmd_str, detached, start_dir, split_size, format_str, rtx, title, before));
             if let Ok(text) = rrx.recv_timeout(Duration::from_millis(2000)) {
                 let _ = write!(write_stream, "{}\n", text);
                 let _ = write_stream.flush();
@@ -964,7 +965,7 @@ match cmd {
             if !persistent { break; }
         } else {
             let (rtx, rrx) = mpsc::channel::<String>();
-            let _ = tx.send(CtrlReq::SplitWindow(kind, cmd_str, detached, start_dir, split_size, rtx, title));
+            let _ = tx.send(CtrlReq::SplitWindow(kind, cmd_str, detached, start_dir, split_size, rtx, title, before));
             if let Ok(err_msg) = rrx.recv_timeout(Duration::from_millis(2000)) {
                 if !err_msg.is_empty() {
                     let _ = write!(write_stream, "{}\n", err_msg);
@@ -1733,6 +1734,7 @@ match cmd {
         // Parse -s source and -h/-v direction.
         // -t target is already parsed by the global -t handler above into target_win / target_pane.
         let horizontal = args.iter().any(|a| *a == "-h");
+        let before = args.iter().any(|a| *a == "-b");
         // Parse -s source (session:window.pane format)
         let mut src_win: Option<usize> = None;
         let mut src_pane: Option<usize> = None;
@@ -1763,6 +1765,7 @@ match cmd {
             target_win: tgt_win,
             target_pane: target_pane,
             horizontal,
+            before,
         });
     }
     "respawn-pane" | "respawnp" => {
@@ -1814,11 +1817,12 @@ match cmd {
             let cols: u16 = args[8].parse().unwrap_or(80);
             let screen_b64_len: usize = args[9].parse().unwrap_or(0);
             let horizontal = args.iter().any(|a| *a == "-h");
+            let before = args.iter().any(|a| *a == "-b");
             // Read screen base64 data from remaining args/payload
             let screen_b64 = if screen_b64_len > 0 {
                 // The base64 data may be appended after the args as a separate read
                 let payload: String = args[10..].iter()
-                    .filter(|a| **a != "-h" && !a.starts_with("-t"))
+                    .filter(|a| **a != "-h" && **a != "-b" && !a.starts_with("-t"))
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(" ");
@@ -1833,7 +1837,7 @@ match cmd {
             let _ = tx.send(CtrlReq::PaneForwardInject {
                 source_session, source_addr, source_key,
                 forward_id, fwd_port, pid, title, rows, cols, screen_b64,
-                target_win: target_win, target_pane: target_pane, horizontal,
+                target_win: target_win, target_pane: target_pane, horizontal, before,
             });
             let _ = write!(write_stream, "OK\n");
             let _ = write_stream.flush();
@@ -3214,6 +3218,7 @@ fn dispatch_control_command(
             let cmd_str = args.windows(2).find(|w| w[0] == "-c").map(|_| ()).and(None);
             let start_dir = args.windows(2).find(|w| w[0] == "-c").map(|w| w[1].trim_matches('"').to_string());
             let detached = crate::cli::has_short_flag(&args, 'd');
+            let before = crate::cli::has_short_flag(&args, 'b');
             let print_info = crate::cli::has_short_flag(&args, 'P');
             let format_str = extract_flag_value(&args, "-F").map(|s| s.trim_matches('"').to_string());
             let title = extract_flag_value(&args, "-T").map(|s| s.trim_matches('"').to_string());
@@ -3229,9 +3234,9 @@ fn dispatch_control_command(
                     }));
             let (rtx, rrx) = mpsc::channel::<String>();
             if print_info {
-                let _ = tx.send(CtrlReq::SplitWindowPrint(kind, cmd_str, detached, start_dir, split_size, format_str, rtx, title));
+                let _ = tx.send(CtrlReq::SplitWindowPrint(kind, cmd_str, detached, start_dir, split_size, format_str, rtx, title, before));
             } else {
-                let _ = tx.send(CtrlReq::SplitWindow(kind, cmd_str, detached, start_dir, split_size, rtx, title));
+                let _ = tx.send(CtrlReq::SplitWindow(kind, cmd_str, detached, start_dir, split_size, rtx, title, before));
             }
             if let Ok(text) = rrx.recv_timeout(Duration::from_secs(5)) {
                 let _ = resp_tx.send(text);

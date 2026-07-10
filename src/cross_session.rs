@@ -76,6 +76,7 @@ pub fn orchestrate_cross_session_join(
     tgt_window: Option<usize>,
     tgt_pane: Option<usize>,
     horizontal: bool,
+    before: bool,
 ) -> io::Result<()> {
     // 1. Resolve both sessions
     let (src_port, src_key) = resolve_session(src_session)?;
@@ -130,9 +131,10 @@ pub fn orchestrate_cross_session_join(
         _ => String::new(),
     };
     let h_flag = if horizontal { " -h" } else { "" };
+    let b_flag = if before { " -b" } else { "" };
     let screen_payload = screen_b64.as_deref().unwrap_or("");
     let inject_cmd = format!(
-        "pane-forward-inject {} {} {} {} {} {} {} {} {} {}{}\n{}",
+        "pane-forward-inject {} {} {} {} {} {} {} {} {} {}{}{}\n{}",
         src_session,
         src_addr,
         src_key,
@@ -144,6 +146,7 @@ pub fn orchestrate_cross_session_join(
         cols,
         screen_payload.len(),
         h_flag,
+        b_flag,
         screen_payload,
     );
 

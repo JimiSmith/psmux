@@ -1400,7 +1400,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // other clients' commands.
                     resize_all_panes(&mut app); meta_dirty = true; hook_event = Some("after-new-window");
                 }
-                CtrlReq::SplitWindow(k, cmd, detached, start_dir, split_size, resp, title) => {
+                CtrlReq::SplitWindow(k, cmd, detached, start_dir, split_size, resp, title, before) => {
                     if let Some(cmds) = app.hooks.get("before-split-window") { let cmds = cmds.clone(); for cmd in &cmds { let _ = execute_command_string(&mut app, cmd); } }
                     // tmux: split-window without -Z permanently unzooms (#82)
                     unzoom_if_zoomed(&mut app);
@@ -1435,7 +1435,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     let saved_dir = if start_dir.is_some() { env::current_dir().ok() } else { None };
                     if let Some(dir) = &start_dir { env::set_current_dir(dir).ok(); }
                     let prev_path = app.windows[app.active_idx].active_path.clone();
-                    if let Err(e) = split_active_with_command(&mut app, k, cmd.as_deref(), Some(&*pty_system), start_dir.as_deref()) {
+                    if let Err(e) = split_active_with_command(&mut app, k, cmd.as_deref(), Some(&*pty_system), start_dir.as_deref(), before) {
                         let msg = format!("split-window: {e}");
                         app.status_message = Some((msg.clone(), std::time::Instant::now(), None));
                         let _ = resp.send(format!("psmux: {msg}"));
@@ -1454,8 +1454,10 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         };
                         let win = &mut app.windows[app.active_idx];
                         if let Some(Node::Split { sizes, .. }) = get_split_mut(&mut win.root, &prev_path) {
-                            sizes[0] = 100 - pct;
-                            sizes[1] = pct;
+                            // -b puts the new (sized) pane at index 0, so the
+                            // size applies to sizes[0] instead of sizes[1].
+                            if before { sizes[0] = pct; sizes[1] = 100 - pct; }
+                            else { sizes[0] = 100 - pct; sizes[1] = pct; }
                         }
                     }
                     // -T: the just-created pane is currently active in this
@@ -1474,10 +1476,11 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                             &app.windows[app.active_idx].active_path,
                         );
                         // Revert focus to the previously active pane.
-                        // After split, prev_path now points to a Split node;
-                        // the original pane is child [0] of that Split.
+                        // After split, prev_path now points to a Split node; the
+                        // original pane is child [1] when -b placed the new pane
+                        // first, else child [0].
                         let mut revert_path = prev_path;
-                        revert_path.push(0);
+                        revert_path.push(if before { 1 } else { 0 });
                         app.windows[app.active_idx].active_path = revert_path;
                         // Detached splits never focus the new pane — remove
                         // from MRU entirely so directional nav tie-breaks by
@@ -1500,14 +1503,14 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     resize_all_panes(&mut app); meta_dirty = true; hook_event = Some("after-split-window");
                     }
                 }
-                CtrlReq::SplitWindowPrint(k, cmd, detached, start_dir, split_size, format_str, resp, title) => {
+                CtrlReq::SplitWindowPrint(k, cmd, detached, start_dir, split_size, format_str, resp, title, before) => {
                     if let Some(cmds) = app.hooks.get("before-split-window") { let cmds = cmds.clone(); for cmd in &cmds { let _ = execute_command_string(&mut app, cmd); } }
                     unzoom_if_zoomed(&mut app);
                     let start_dir = start_dir.map(|d| expand_format(&d, &app)).filter(|d| !d.is_empty());
                     let saved_dir = if start_dir.is_some() { env::current_dir().ok() } else { None };
                     if let Some(dir) = &start_dir { env::set_current_dir(dir).ok(); }
                     let prev_path = app.windows[app.active_idx].active_path.clone();
-                    if let Err(e) = split_active_with_command(&mut app, k, cmd.as_deref(), Some(&*pty_system), start_dir.as_deref()) {
+                    if let Err(e) = split_active_with_command(&mut app, k, cmd.as_deref(), Some(&*pty_system), start_dir.as_deref(), before) {
                         app.status_message = Some((format!("split-window: {e}"), std::time::Instant::now(), None));
                         eprintln!("psmux: split-window error: {e}");
                     }
@@ -1522,8 +1525,10 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         };
                         let win = &mut app.windows[app.active_idx];
                         if let Some(Node::Split { sizes, .. }) = get_split_mut(&mut win.root, &prev_path) {
-                            sizes[0] = 100 - pct;
-                            sizes[1] = pct;
+                            // -b puts the new (sized) pane at index 0, so the
+                            // size applies to sizes[0] instead of sizes[1].
+                            if before { sizes[0] = pct; sizes[1] = 100 - pct; }
+                            else { sizes[0] = 100 - pct; sizes[1] = pct; }
                         }
                     }
                     // -T: set the new (currently active) pane's title.
@@ -1544,7 +1549,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                             &app.windows[app.active_idx].active_path,
                         );
                         let mut revert_path = prev_path;
-                        revert_path.push(0);
+                        revert_path.push(if before { 1 } else { 0 });
                         app.windows[app.active_idx].active_path = revert_path;
                         // Detached splits: remove from MRU (#70 pane_index tie-break)
                         if let Some(nid) = new_pane_id {
@@ -3377,8 +3382,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     hook_event = Some("after-break-pane");
                     meta_dirty = true;
                 }
-                CtrlReq::JoinPane { src_win, src_pane, target_win, target_pane, horizontal }
-                | CtrlReq::MovePane { src_win, src_pane, target_win, target_pane, horizontal } => {
+                CtrlReq::JoinPane { src_win, src_pane, target_win, target_pane, horizontal, before }
+                | CtrlReq::MovePane { src_win, src_pane, target_win, target_pane, horizontal, before } => {
                     unzoom_if_zoomed(&mut app);
                     // Resolve source/target display indices to Vec positions
                     // (default: active window). win_pos honors gapped indices.
@@ -3453,7 +3458,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                                     app.windows[tgt].active_path.clone()
                                 };
                                 let split_kind = if horizontal { LayoutKind::Horizontal } else { LayoutKind::Vertical };
-                                tree::replace_leaf_with_split(&mut app.windows[tgt].root, &tgt_path, split_kind, pane_node);
+                                tree::replace_leaf_with_split(&mut app.windows[tgt].root, &tgt_path, split_kind, pane_node, before);
                                 app.active_idx = tgt;
                             }
                             resize_all_panes(&mut app);
@@ -3476,12 +3481,12 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 CtrlReq::PaneForwardInject {
                     source_session, source_addr, source_key,
                     forward_id, fwd_port, pid, title, rows, cols,
-                    screen_b64, target_win, target_pane, horizontal,
+                    screen_b64, target_win, target_pane, horizontal, before,
                 } => {
                     crate::cross_session_server::handle_pane_forward_inject(
                         &mut app, source_session, source_addr, source_key,
                         forward_id, fwd_port, pid, title, rows, cols,
-                        screen_b64, target_win, target_pane, horizontal,
+                        screen_b64, target_win, target_pane, horizontal, before,
                     );
                     resize_all_panes(&mut app);
                     meta_dirty = true;

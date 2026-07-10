@@ -200,7 +200,7 @@ fn split_dead_spare_with_start_dir_cold_spawns() {
     kill_warm_child(&mut wp);
     app.warm_pane = Some(wp);
 
-    split_active_with_command(&mut app, LayoutKind::Vertical, None, Some(&*pty), Some(dir))
+    split_active_with_command(&mut app, LayoutKind::Vertical, None, Some(&*pty), Some(dir), false)
         .expect("split");
 
     let win = &mut app.windows[0];
