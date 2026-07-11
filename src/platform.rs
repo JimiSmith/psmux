@@ -725,6 +725,35 @@ pub mod mouse_inject {
             "{}: console attach dance on child pid={}", func, child_pid));
     }
 
+    /// #450 kill-switch: PSMUX_NO_CONSOLE_INJECT=1 disables every
+    /// FreeConsole/AttachConsole console borrow.  Crash dumps show shells
+    /// spawned shortly after a borrow are born with corrupted std handle
+    /// triples (stdout resolving to a Semaphore, stdin to a Process handle,
+    /// etc.), so this lets a user verify the borrows are the trigger and
+    /// serves as a mitigation meanwhile.  Costs while enabled: no native
+    /// mouse injection, Ctrl+C degrades to the raw 0x03 byte, and modified
+    /// Enter/key injection is skipped.
+    fn injection_disabled() -> bool {
+        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *DISABLED.get_or_init(|| {
+            std::env::var("PSMUX_NO_CONSOLE_INJECT")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false)
+        })
+    }
+
+    /// Shared gate for every dance site: logs the dance, or logs+vetoes it
+    /// when the kill-switch is on.  Returns true when the dance may proceed.
+    fn dance_allowed(func: &str, child_pid: u32) -> bool {
+        if injection_disabled() {
+            crate::debug_log::pane_log("condance", &format!(
+                "{}: SKIPPED (PSMUX_NO_CONSOLE_INJECT) child pid={}", func, child_pid));
+            return false;
+        }
+        dance_log(func, child_pid);
+        true
+    }
+
     pub fn get_child_pid(child: &dyn portable_pty::Child) -> Option<u32> {
         child.process_id()
     }
@@ -739,7 +768,7 @@ pub mod mouse_inject {
     /// which sets only ENABLE_WINDOW_INPUT), VT mouse sequences should NOT
     /// be written because the app cannot parse them and they appear as garbage.
     pub fn query_vti_enabled(child_pid: u32) -> Option<bool> {
-        dance_log("query_vti_enabled", child_pid);
+        if !dance_allowed("query_vti_enabled", child_pid) { return None; }
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
@@ -824,7 +853,7 @@ pub mod mouse_inject {
             }
         }
 
-        dance_log("send_mouse_event", child_pid);
+        if !dance_allowed("send_mouse_event", child_pid) { return false; }
         unsafe {
             // Check if we currently own a console (app mode yes, server mode no after first call)
             let had_console = reattach && GetConsoleWindow() != 0;
@@ -925,7 +954,7 @@ pub mod mouse_inject {
     /// child reads input as text (ReadConsole/ReadFile) and expects VT
     /// mouse sequences delivered as KEY_EVENT records (nvim, vim).
     pub fn query_mouse_input_enabled(child_pid: u32) -> Option<bool> {
-        dance_log("query_mouse_input_enabled", child_pid);
+        if !dance_allowed("query_mouse_input_enabled", child_pid) { return None; }
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
@@ -992,7 +1021,7 @@ pub mod mouse_inject {
     /// ConPTY's input engine may not correctly handle SGR mouse sequences
     /// written to hInput.
     pub fn send_vt_sequence(child_pid: u32, sequence: &[u8]) -> bool {
-        dance_log("send_vt_sequence", child_pid);
+        if !dance_allowed("send_vt_sequence", child_pid) { return false; }
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
@@ -1114,7 +1143,7 @@ pub mod mouse_inject {
     /// The text is encoded as UTF-16 for proper Unicode support (file paths
     /// may contain non-ASCII characters).
     pub fn send_bracketed_paste(child_pid: u32, text: &str, bracket: bool) -> bool {
-        dance_log("send_bracketed_paste", child_pid);
+        if !dance_allowed("send_bracketed_paste", child_pid) { return false; }
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
@@ -1303,7 +1332,7 @@ pub mod mouse_inject {
     /// this function; the skip behavior is correct regardless of that ordering.)
     /// See `process_info::foreground_is_shell`.
     pub fn send_ctrl_c_event(child_pid: u32, reattach: bool) -> bool {
-        dance_log("send_ctrl_c_event", child_pid);
+        if !dance_allowed("send_ctrl_c_event", child_pid) { return false; }
         const CTRL_C_EVENT: u32 = 0;
         const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
 
@@ -1482,7 +1511,7 @@ pub mod mouse_inject {
     /// the foreground app's console input mode — its delivery is not gated by
     /// ENABLE_PROCESSED_INPUT.
     pub fn send_ctrl_break_event(child_pid: u32, reattach: bool) -> bool {
-        dance_log("send_ctrl_break_event", child_pid);
+        if !dance_allowed("send_ctrl_break_event", child_pid) { return false; }
         const CTRL_BREAK_EVENT: u32 = 1;
 
         type HandlerRoutine = unsafe extern "system" fn(u32) -> i32;
@@ -1601,7 +1630,7 @@ pub mod mouse_inject {
     /// `u_char` = the plain char; for Ctrl+Alt: `u_char` = control character.
     /// Sends both key-down and key-up events for proper event pairing.
     pub fn send_modified_key_event(child_pid: u32, ch: char, ctrl: bool, alt: bool, shift: bool) -> bool {
-        dance_log("send_modified_key_event", child_pid);
+        if !dance_allowed("send_modified_key_event", child_pid) { return false; }
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
@@ -1733,7 +1762,7 @@ pub mod mouse_inject {
     /// KEY_EVENT_RECORD with the correct modifier flags, so PSReadLine and
     /// other console-API-based readers see the true Shift/Ctrl/Alt+Enter.
     pub fn send_modified_enter_event(child_pid: u32, ctrl: bool, alt: bool, shift: bool) -> bool {
-        dance_log("send_modified_enter_event", child_pid);
+        if !dance_allowed("send_modified_enter_event", child_pid) { return false; }
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
