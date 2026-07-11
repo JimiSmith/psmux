@@ -290,6 +290,107 @@ pub fn process_is_alive(_pid: u32) -> bool {
     true
 }
 
+/// #450 diagnostics: pids of every conhost.exe / OpenConsole.exe that is a
+/// direct child of THIS process.  Each CreatePseudoConsole spawns one such
+/// child, so diffing this list around a ConPTY creation identifies which
+/// conhost serves which pane.  (NtQueryInformationProcess's
+/// ProcessConsoleHostProcess is useless here: for pseudoconsole-attached
+/// children it reports the pseudoconsole CREATOR — psmux itself.)
+///
+/// Pane spawns all happen on the server's main loop thread, so a
+/// before/after diff cannot be confused by a concurrent spawn; a conhost
+/// exiting mid-diff can only shrink the "before" set, never mislabel the
+/// new pid.
+#[cfg(windows)]
+pub fn conhost_child_pids() -> Vec<u32> {
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE: isize = -1;
+    let me = std::process::id();
+    let mut out = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE || snap == 0 { return out; }
+        let mut pe: ProcessEntry32W = std::mem::zeroed();
+        pe.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        if Process32FirstW(snap, &mut pe) != 0 {
+            loop {
+                if pe.th32_parent_process_id == me {
+                    let len = pe.sz_exe_file.iter().position(|&c| c == 0).unwrap_or(260);
+                    let name = String::from_utf16_lossy(&pe.sz_exe_file[..len]).to_ascii_lowercase();
+                    if name == "conhost.exe" || name == "openconsole.exe" {
+                        out.push(pe.th32_process_id);
+                    }
+                }
+                if Process32NextW(snap, &mut pe) == 0 { break; }
+            }
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn conhost_child_pids() -> Vec<u32> { Vec::new() }
+
+/// #450 diagnostics: human-readable liveness/exit-code of an arbitrary pid,
+/// for correlating a dead pane with the fate of its conhost.  Uses
+/// WaitForSingleObject(0) to disambiguate a genuine exit code 259 from
+/// STILL_ACTIVE.  Subject to pid reuse — fine for a diagnostic log line.
+#[cfg(windows)]
+pub fn process_status_string(pid: u32) -> String {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
+        fn GetExitCodeProcess(hProcess: isize, lpExitCode: *mut u32) -> i32;
+        fn WaitForSingleObject(hHandle: *mut std::ffi::c_void, dwMilliseconds: u32) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const STILL_ACTIVE: u32 = 259;
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    unsafe {
+        // SYNCHRONIZE is required for the WaitForSingleObject disambiguation;
+        // without it the wait fails and a live process reads as exited-259.
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
+        if h == 0 { return "GONE (pid unopenable, fully exited)".into(); }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(h, &mut code);
+        let running = WaitForSingleObject(h as *mut std::ffi::c_void, 0) == WAIT_TIMEOUT;
+        CloseHandle(h);
+        if ok == 0 {
+            "UNKNOWN (GetExitCodeProcess failed)".into()
+        } else if code == STILL_ACTIVE && running {
+            "ALIVE".into()
+        } else {
+            format!("exited code {} (0x{:08X})", code, code)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn process_status_string(_pid: u32) -> String { "unsupported".into() }
+
 /// Enable virtual terminal processing on Windows Console Host.
 /// This is required for ANSI color codes to work in conhost.exe (legacy console).
 #[cfg(windows)]

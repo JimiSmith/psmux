@@ -431,6 +431,11 @@ pub fn prune_exited(n: Node, remain_on_exit: bool, kill_descendants: bool) -> (O
                         crate::debug_log::pane_log("reap", &format!(
                             "pane_id={} last output: {}",
                             p.id, crate::debug_log::ring_tail(&p.output_ring, 4096)));
+                        if let Some(ch) = crate::debug_log::take_conhost(p.id) {
+                            crate::debug_log::pane_log("reap", &format!(
+                                "pane_id={} conhost pid={} is {}",
+                                p.id, ch, crate::platform::process_status_string(ch)));
+                        }
                     }
                     if remain_on_exit {
                         p.dead = true;

@@ -154,6 +154,10 @@ pub fn create_window(pty_system: &dyn portable_pty::PtySystem, app: &mut AppStat
     let rows = if area.height > 1 { area.height } else { 30 }.max(MIN_PANE_DIM);
     let cols = if area.width > 1 { area.width } else { 120 }.max(MIN_PANE_DIM);
     let size = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
+    // #450 diagnostics: see spawn_warm_pane.
+    let conhost_pre = if crate::debug_log::pane_log_enabled() {
+        crate::platform::conhost_child_pids()
+    } else { Vec::new() };
     let pair = pty_system
         .openpty(size)
         .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("openpty error: {e}")))?;
@@ -212,8 +216,14 @@ pub fn create_window(pty_system: &dyn portable_pty::PtySystem, app: &mut AppStat
     conpty_preemptive_dsr_response(&mut *pty_writer);
     let epoch = std::time::Instant::now() - Duration::from_secs(2);
     let pane_id = app.next_pane_id;
-    crate::debug_log::pane_log("spawn", &format!(
-        "new-window cold-spawned pane_id={} pid={:?} size={}x{}", pane_id, child_pid, size.cols, size.rows));
+    if crate::debug_log::pane_log_enabled() {
+        let conhost = crate::platform::conhost_child_pids().into_iter()
+            .find(|p| !conhost_pre.contains(p));
+        if let Some(ch) = conhost { crate::debug_log::note_conhost(pane_id, ch); }
+        crate::debug_log::pane_log("spawn", &format!(
+            "new-window cold-spawned pane_id={} pid={:?} conhost={:?} size={}x{}",
+            pane_id, child_pid, conhost, size.cols, size.rows));
+    }
     let pane = Pane { master: pair.master, writer: pty_writer, child, term, last_rows: size.rows, last_cols: size.cols, id: pane_id, title: hostname_cached(), title_locked: false, child_pid, data_version, last_title_check: epoch, last_infer_title: epoch, dead: false, last_text_input: None, last_special_key: None, vt_bridge_cache: None, vti_mode_cache: None, mouse_input_cache: None, cursor_shape, bell_pending, cpr_pending, copy_state: None, pane_style: None, squelch_until: None, output_ring };
     app.next_pane_id += 1;
     let win_name = command.map(|c| default_shell_name(Some(c), None)).unwrap_or_else(|| default_shell_name(None, configured_shell));
@@ -246,6 +256,11 @@ pub fn warm_pane_is_live(wp: &mut crate::types::WarmPane) -> bool {
                 crate::debug_log::pane_log("warm-dead", &format!(
                     "spare pane_id={} last output: {}",
                     wp.pane_id, crate::debug_log::ring_tail(&wp.output_ring, 4096)));
+                if let Some(ch) = crate::debug_log::take_conhost(wp.pane_id) {
+                    crate::debug_log::pane_log("warm-dead", &format!(
+                        "spare pane_id={} conhost pid={} is {}",
+                        wp.pane_id, ch, crate::platform::process_status_string(ch)));
+                }
             }
             false
         }
@@ -267,6 +282,11 @@ pub fn spawn_warm_pane(pty_system: &dyn portable_pty::PtySystem, app: &mut AppSt
     if !app.warm_enabled {
         return Err(io::Error::new(io::ErrorKind::Other, "warm panes disabled"));
     }
+    // #450 diagnostics: conhost children before this ConPTY is created; the
+    // pid that appears afterwards is the conhost serving this pane.
+    let conhost_pre = if crate::debug_log::pane_log_enabled() {
+        crate::platform::conhost_child_pids()
+    } else { Vec::new() };
     let area = app.last_window_area;
     let rows = if area.height > 1 { area.height } else { 30 }.max(MIN_PANE_DIM);
     let cols = if area.width > 1 { area.width } else { 120 }.max(MIN_PANE_DIM);
@@ -313,8 +333,12 @@ pub fn spawn_warm_pane(pty_system: &dyn portable_pty::PtySystem, app: &mut AppSt
     conpty_preemptive_dsr_response(&mut *pty_writer);
     if crate::debug_log::pane_log_enabled() {
         let shell = if expanded_shell.is_empty() { cached_shell().unwrap_or("<none>") } else { expanded_shell.as_str() };
+        let conhost = crate::platform::conhost_child_pids().into_iter()
+            .find(|p| !conhost_pre.contains(p));
+        if let Some(ch) = conhost { crate::debug_log::note_conhost(pane_id, ch); }
         crate::debug_log::pane_log("warm", &format!(
-            "spawned spare pane_id={} pid={:?} size={}x{} shell={}", pane_id, child_pid, cols, rows, shell));
+            "spawned spare pane_id={} pid={:?} conhost={:?} size={}x{} shell={}",
+            pane_id, child_pid, conhost, cols, rows, shell));
     }
     Ok(crate::types::WarmPane { master: pair.master, writer: pty_writer, child, term, data_version, cursor_shape, bell_pending, cpr_pending, child_pid, pane_id, rows, cols, output_ring, spawned_at: Instant::now() })
 }
@@ -507,6 +531,10 @@ pub fn split_active_with_command(app: &mut AppState, kind: LayoutKind, command: 
     }
 
     // ── Normal path: cold-spawn a new ConPTY + shell ────────────────
+    // #450 diagnostics: see spawn_warm_pane.
+    let conhost_pre = if crate::debug_log::pane_log_enabled() {
+        crate::platform::conhost_child_pids()
+    } else { Vec::new() };
     let pair = pty_system.openpty(size).map_err(|e| io::Error::new(io::ErrorKind::Other, format!("openpty error: {e}")))?;
     // When no explicit command is given, use the configured default-shell.
     // Expand format variables like #{pane_current_path} at spawn time (#111).
@@ -548,8 +576,14 @@ pub fn split_active_with_command(app: &mut AppState, kind: LayoutKind, command: 
     conpty_preemptive_dsr_response(&mut *pty_writer);
     let epoch = std::time::Instant::now() - Duration::from_secs(2);
     let split_pane_id = app.next_pane_id;
-    crate::debug_log::pane_log("spawn", &format!(
-        "split cold-spawned pane_id={} pid={:?} size={}x{}", split_pane_id, child_pid, size.cols, size.rows));
+    if crate::debug_log::pane_log_enabled() {
+        let conhost = crate::platform::conhost_child_pids().into_iter()
+            .find(|p| !conhost_pre.contains(p));
+        if let Some(ch) = conhost { crate::debug_log::note_conhost(split_pane_id, ch); }
+        crate::debug_log::pane_log("spawn", &format!(
+            "split cold-spawned pane_id={} pid={:?} conhost={:?} size={}x{}",
+            split_pane_id, child_pid, conhost, size.cols, size.rows));
+    }
     let new_leaf = Node::Leaf(Pane { master: pair.master, writer: pty_writer, child, term, last_rows: size.rows, last_cols: size.cols, id: split_pane_id, title: hostname_cached(), title_locked: false, child_pid, data_version, last_title_check: epoch, last_infer_title: epoch, dead: false, last_text_input: None, last_special_key: None, vt_bridge_cache: None, vti_mode_cache: None, mouse_input_cache: None, cursor_shape, bell_pending, cpr_pending, copy_state: None, pane_style: None, squelch_until: None, output_ring });
     app.next_pane_id += 1;
     let win = &mut app.windows[app.active_idx];
@@ -1579,19 +1613,29 @@ pub fn spawn_reader_thread(
                 Ok(_) => {
                     zero_reads += 1;
                     if zero_reads > 10 {
-                        crate::debug_log::pane_log("reader", &format!(
-                            "pane_id={} EOF (zero-length reads) after {} bytes, alive {}ms, last data {}ms ago",
-                            pane_id, total_bytes, started.elapsed().as_millis(),
-                            last_data.elapsed().as_millis()));
+                        if crate::debug_log::pane_log_enabled() {
+                            let conhost = crate::debug_log::peek_conhost(pane_id)
+                                .map(|ch| format!("conhost pid={} is {}", ch, crate::platform::process_status_string(ch)))
+                                .unwrap_or_else(|| "conhost unknown".into());
+                            crate::debug_log::pane_log("reader", &format!(
+                                "pane_id={} EOF (zero-length reads) after {} bytes, alive {}ms, last data {}ms ago; {}",
+                                pane_id, total_bytes, started.elapsed().as_millis(),
+                                last_data.elapsed().as_millis(), conhost));
+                        }
                         break;
                     }
                     thread::sleep(Duration::from_millis(1));
                 }
                 Err(e) => {
-                    crate::debug_log::pane_log("reader", &format!(
-                        "pane_id={} read error after {} bytes, alive {}ms, last data {}ms ago: kind={:?} os_error={:?} ({})",
-                        pane_id, total_bytes, started.elapsed().as_millis(),
-                        last_data.elapsed().as_millis(), e.kind(), e.raw_os_error(), e));
+                    if crate::debug_log::pane_log_enabled() {
+                        let conhost = crate::debug_log::peek_conhost(pane_id)
+                            .map(|ch| format!("conhost pid={} is {}", ch, crate::platform::process_status_string(ch)))
+                            .unwrap_or_else(|| "conhost unknown".into());
+                        crate::debug_log::pane_log("reader", &format!(
+                            "pane_id={} read error after {} bytes, alive {}ms, last data {}ms ago; {}: kind={:?} os_error={:?} ({})",
+                            pane_id, total_bytes, started.elapsed().as_millis(),
+                            last_data.elapsed().as_millis(), conhost, e.kind(), e.raw_os_error(), e));
+                    }
                     break;
                 }
             }

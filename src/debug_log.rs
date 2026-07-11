@@ -354,6 +354,31 @@ pub fn ring_tail(ring: &Mutex<std::collections::VecDeque<u8>>, max_bytes: usize)
     String::from_utf8_lossy(&bytes).escape_debug().to_string()
 }
 
+/// #450: pane_id -> conhost pid, captured at spawn while the shell is alive
+/// (the query fails once the shell exits, so it cannot be made at death).
+/// Consulted when a pane dies or its reader hits EOF, to record whether the
+/// conhost serving that ConPTY is still alive.  Only populated while
+/// PSMUX_PANE_DEBUG=1; entries for panes that close without dying are left
+/// behind, bounded by pane churn (a few bytes each) — acceptable for a
+/// diagnostic session.
+static CONHOST_PIDS: LazyLock<Mutex<std::collections::HashMap<usize, u32>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// Record the conhost pid serving a pane's ConPTY.
+pub fn note_conhost(pane_id: usize, conhost_pid: u32) {
+    if let Ok(mut m) = CONHOST_PIDS.lock() { m.insert(pane_id, conhost_pid); }
+}
+
+/// Look up (without removing) the conhost pid for a pane.
+pub fn peek_conhost(pane_id: usize) -> Option<u32> {
+    CONHOST_PIDS.lock().ok().and_then(|m| m.get(&pane_id).copied())
+}
+
+/// Remove and return the conhost pid for a pane (terminal use at reap).
+pub fn take_conhost(pane_id: usize) -> Option<u32> {
+    CONHOST_PIDS.lock().ok().and_then(|mut m| m.remove(&pane_id))
+}
+
 /// Bridge `log`-crate records (emitted by the portable-pty crate around
 /// ConPTY creation: passthrough mode selection, CreateProcessW fallback)
 /// into `pane_debug.log`. Without this, those records are discarded — no
