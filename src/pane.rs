@@ -1893,3 +1893,7 @@ mod test_parser_audible_bell {
 #[cfg(test)]
 #[path = "../tests-rs/test_issue450_dead_warm_pane.rs"]
 mod tests_issue450_dead_warm_pane;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue450_ctrlc_dance_repro.rs"]
+mod tests_issue450_ctrlc_dance_repro;
