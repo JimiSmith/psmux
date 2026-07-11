@@ -418,7 +418,20 @@ pub fn prune_exited(n: Node, remain_on_exit: bool, kill_descendants: bool) -> (O
         Node::Leaf(mut p) => {
             if p.dead { return (Some(Node::Leaf(p)), 0); }
             match p.child.try_wait() {
-                Ok(Some(_)) => {
+                Ok(Some(status)) => {
+                    // #450 diagnostics: record every pane child's exit code and
+                    // its final output.  The output ring still holds the last
+                    // 64KB here — it is only drained when control-mode clients
+                    // are attached — so a crashing shell's dying words (e.g. a
+                    // pwsh FailFast dump) survive to this point.
+                    if crate::debug_log::pane_log_enabled() {
+                        let code = status.exit_code();
+                        crate::debug_log::pane_log("reap", &format!(
+                            "pane_id={} child exited: exit code {} (0x{:08X})", p.id, code, code));
+                        crate::debug_log::pane_log("reap", &format!(
+                            "pane_id={} last output: {}",
+                            p.id, crate::debug_log::ring_tail(&p.output_ring, 4096)));
+                    }
                     if remain_on_exit {
                         p.dead = true;
                         (Some(Node::Leaf(p)), 1)
