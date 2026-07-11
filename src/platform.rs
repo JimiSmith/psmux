@@ -714,6 +714,17 @@ pub mod mouse_inject {
     /// Extract the process ID from a portable_pty::Child trait object.
     ///
     /// Uses the `Child::process_id()` trait method provided by portable-pty 0.9+.
+    /// #450 diagnostics: every FreeConsole/AttachConsole "console borrow"
+    /// against a pane child is a suspect for severing that pane's console
+    /// connection (the borrow attaches the server to the pane's conhost and
+    /// touches its input state while the shell may still be initializing).
+    /// One line per dance lets a later pane death be correlated with a
+    /// recent borrow of the same child pid.
+    fn dance_log(func: &str, child_pid: u32) {
+        crate::debug_log::pane_log("condance", &format!(
+            "{}: console attach dance on child pid={}", func, child_pid));
+    }
+
     pub fn get_child_pid(child: &dyn portable_pty::Child) -> Option<u32> {
         child.process_id()
     }
@@ -728,6 +739,7 @@ pub mod mouse_inject {
     /// which sets only ENABLE_WINDOW_INPUT), VT mouse sequences should NOT
     /// be written because the app cannot parse them and they appear as garbage.
     pub fn query_vti_enabled(child_pid: u32) -> Option<bool> {
+        dance_log("query_vti_enabled", child_pid);
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
@@ -812,6 +824,7 @@ pub mod mouse_inject {
             }
         }
 
+        dance_log("send_mouse_event", child_pid);
         unsafe {
             // Check if we currently own a console (app mode yes, server mode no after first call)
             let had_console = reattach && GetConsoleWindow() != 0;
@@ -912,6 +925,7 @@ pub mod mouse_inject {
     /// child reads input as text (ReadConsole/ReadFile) and expects VT
     /// mouse sequences delivered as KEY_EVENT records (nvim, vim).
     pub fn query_mouse_input_enabled(child_pid: u32) -> Option<bool> {
+        dance_log("query_mouse_input_enabled", child_pid);
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
@@ -978,6 +992,7 @@ pub mod mouse_inject {
     /// ConPTY's input engine may not correctly handle SGR mouse sequences
     /// written to hInput.
     pub fn send_vt_sequence(child_pid: u32, sequence: &[u8]) -> bool {
+        dance_log("send_vt_sequence", child_pid);
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
@@ -1099,6 +1114,7 @@ pub mod mouse_inject {
     /// The text is encoded as UTF-16 for proper Unicode support (file paths
     /// may contain non-ASCII characters).
     pub fn send_bracketed_paste(child_pid: u32, text: &str, bracket: bool) -> bool {
+        dance_log("send_bracketed_paste", child_pid);
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
@@ -1287,6 +1303,7 @@ pub mod mouse_inject {
     /// this function; the skip behavior is correct regardless of that ordering.)
     /// See `process_info::foreground_is_shell`.
     pub fn send_ctrl_c_event(child_pid: u32, reattach: bool) -> bool {
+        dance_log("send_ctrl_c_event", child_pid);
         const CTRL_C_EVENT: u32 = 0;
         const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
 
@@ -1465,6 +1482,7 @@ pub mod mouse_inject {
     /// the foreground app's console input mode — its delivery is not gated by
     /// ENABLE_PROCESSED_INPUT.
     pub fn send_ctrl_break_event(child_pid: u32, reattach: bool) -> bool {
+        dance_log("send_ctrl_break_event", child_pid);
         const CTRL_BREAK_EVENT: u32 = 1;
 
         type HandlerRoutine = unsafe extern "system" fn(u32) -> i32;
@@ -1583,6 +1601,7 @@ pub mod mouse_inject {
     /// `u_char` = the plain char; for Ctrl+Alt: `u_char` = control character.
     /// Sends both key-down and key-up events for proper event pairing.
     pub fn send_modified_key_event(child_pid: u32, ch: char, ctrl: bool, alt: bool, shift: bool) -> bool {
+        dance_log("send_modified_key_event", child_pid);
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();
@@ -1714,6 +1733,7 @@ pub mod mouse_inject {
     /// KEY_EVENT_RECORD with the correct modifier flags, so PSReadLine and
     /// other console-API-based readers see the true Shift/Ctrl/Alt+Enter.
     pub fn send_modified_enter_event(child_pid: u32, ctrl: bool, alt: bool, shift: bool) -> bool {
+        dance_log("send_modified_enter_event", child_pid);
         unsafe {
             let had_console = GetConsoleWindow() != 0;
             FreeConsole();

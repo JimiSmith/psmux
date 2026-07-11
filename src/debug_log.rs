@@ -303,7 +303,9 @@ static PANE_LOG: LazyLock<Mutex<Option<std::fs::File>>> = LazyLock::new(|| {
 });
 
 static PANE_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
-const PANE_LOG_CAP: u32 = 20000;
+// Generous cap: the console-borrow dance lines fire per mouse event
+// (60fps-throttled) and would exhaust a smaller budget mid-repro.
+const PANE_LOG_CAP: u32 = 100000;
 
 /// Log a pane-lifecycle message. No-op unless `PSMUX_PANE_DEBUG=1`.
 /// The pid is included because both the server and short-lived CLI
