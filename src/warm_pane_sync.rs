@@ -185,7 +185,10 @@ pub fn apply(
     match sync {
         WarmPaneSync::Noop => {}
         WarmPaneSync::Patch(patch) => apply_patch(app, patch),
-        WarmPaneSync::Respawn(_reason) => respawn(app, pty_system),
+        WarmPaneSync::Respawn(reason) => {
+            crate::debug_log::pane_log("warm-sync", &format!("respawn requested: {}", reason));
+            respawn(app, pty_system);
+        }
     }
 }
 
@@ -261,6 +264,8 @@ fn respawn(app: &mut AppState, pty_system: &dyn portable_pty::PtySystem) {
     // Always kill any existing warm pane first — there is no in-place
     // way to swap shell binaries or environment blocks.
     if let Some(mut old) = app.warm_pane.take() {
+        crate::debug_log::pane_log("warm-sync", &format!(
+            "killing spare pane_id={} for respawn", old.pane_id));
         old.child.kill().ok();
     }
     // Honour warm_enabled: a config-disabled warm pane must not come
@@ -272,10 +277,11 @@ fn respawn(app: &mut AppState, pty_system: &dyn portable_pty::PtySystem) {
         Ok(wp) => {
             app.warm_pane = Some(wp);
         }
-        Err(_) => {
+        Err(e) => {
             // Best-effort: if a respawn fails (e.g. transient PTY
             // creation error) we leave warm_pane = None and the next
             // consume path falls back to a synchronous cold spawn.
+            crate::debug_log::pane_log("warm-sync", &format!("respawn failed: {}", e));
         }
     }
 }

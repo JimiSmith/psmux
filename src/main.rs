@@ -172,7 +172,12 @@ fn main() {
 
 fn run_main() -> io::Result<()> {
     let args: Vec<String> = crate::cli::normalize_flag_equals(env::args().collect());
-    
+
+    // #450 diagnostics: route the portable-pty crate's log records (ConPTY
+    // passthrough decisions, CreateProcessW fallbacks) into pane_debug.log.
+    // No-op unless PSMUX_PANE_DEBUG=1.
+    crate::debug_log::init_rust_log_bridge();
+
     // Set console code page to UTF-8 early so ALL output paths (CLI commands
     // like capture-pane, list-sessions, display-message, etc.) correctly
     // render multi-byte Unicode characters instead of mojibake.

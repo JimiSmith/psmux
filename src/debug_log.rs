@@ -13,6 +13,7 @@
 //! | `PSMUX_SSH_DEBUG=1`    | `~/.psmux/ssh_input.log`          | SSH input handling (existing)        |
 //! | `PSMUX_LATENCY_LOG=1`  | `~/.psmux/latency.log`            | Keypress-to-render latency (existing)|
 //! | `PSMUX_SESSION_DEBUG=1`| `~/.psmux/session_debug.log`      | Session-registry stale-port cleanup  |
+//! | `PSMUX_PANE_DEBUG=1`   | `~/.psmux/pane_debug.log`         | Warm-pane (spare shell) lifecycle, ConPTY passthrough, reader-thread EOF (#450) |
 //!
 //! All loggers are:
 //! - **Off by default** — zero overhead when disabled (one atomic load per call)
@@ -276,4 +277,103 @@ pub fn session_log(component: &str, msg: &str) {
 /// Returns `true` if session-registry debug logging is active.
 pub fn session_log_enabled() -> bool {
     SESSION_LOG.lock().ok().map_or(false, |g| g.is_some())
+}
+
+// ─── Pane / warm-pane lifecycle debug log (#450) ───────────────────────────
+
+/// Warm-pane (spare shell) lifecycle log, gated by `PSMUX_PANE_DEBUG=1`.
+/// Covers: spare spawn/transplant/death (exit code + dying output), the
+/// ConPTY resize probe, reader-thread EOF/read errors, and — via the
+/// `log`-crate bridge below — the portable-pty crate's ConPTY passthrough
+/// decisions and CreateProcessW fallbacks.
+///
+/// Appends rather than truncates: the spare dies sporadically across server
+/// restarts while reproducing #450, and a truncate-on-open would clobber the
+/// evidence from the previous run.
+static PANE_LOG: LazyLock<Mutex<Option<std::fs::File>>> = LazyLock::new(|| {
+    if !env_enabled("PSMUX_PANE_DEBUG") { return Mutex::new(None); }
+    let dir = psmux_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{}/pane_debug.log", dir))
+        .ok();
+    Mutex::new(f)
+});
+
+static PANE_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
+const PANE_LOG_CAP: u32 = 20000;
+
+/// Log a pane-lifecycle message. No-op unless `PSMUX_PANE_DEBUG=1`.
+/// The pid is included because both the server and short-lived CLI
+/// processes append to the same file.
+pub fn pane_log(component: &str, msg: &str) {
+    let n = PANE_LOG_COUNT.fetch_add(1, Ordering::Relaxed);
+    if n >= PANE_LOG_CAP {
+        if n == PANE_LOG_CAP {
+            if let Ok(mut guard) = PANE_LOG.lock() {
+                if let Some(ref mut f) = *guard {
+                    let _ = writeln!(f, "[{}][log] --- log cap reached ---",
+                        chrono::Local::now().format("%H:%M:%S%.3f"));
+                    let _ = f.flush();
+                }
+            }
+        }
+        return;
+    }
+    if let Ok(mut guard) = PANE_LOG.lock() {
+        if let Some(ref mut f) = *guard {
+            let _ = writeln!(f, "[{}][pid {}][{}] {}",
+                chrono::Local::now().format("%H:%M:%S%.3f"), std::process::id(), component, msg);
+            let _ = f.flush();
+        }
+    }
+}
+
+/// Returns `true` if pane-lifecycle debug logging is active.
+pub fn pane_log_enabled() -> bool {
+    PANE_LOG.lock().ok().map_or(false, |g| g.is_some())
+}
+
+/// Render the tail of a pane's raw-output ring buffer as an escaped,
+/// single-line string for logging. This is the shell's dying words when a
+/// spare dies in the pool — e.g. the pwsh FailFast dump from #450 that is
+/// otherwise visible for only a fraction of a second.
+pub fn ring_tail(ring: &Mutex<std::collections::VecDeque<u8>>, max_bytes: usize) -> String {
+    let bytes: Vec<u8> = match ring.lock() {
+        Ok(r) => {
+            let skip = r.len().saturating_sub(max_bytes);
+            r.iter().skip(skip).copied().collect()
+        }
+        Err(_) => return "<output ring lock poisoned>".into(),
+    };
+    if bytes.is_empty() {
+        return "<no output>".into();
+    }
+    String::from_utf8_lossy(&bytes).escape_debug().to_string()
+}
+
+/// Bridge `log`-crate records (emitted by the portable-pty crate around
+/// ConPTY creation: passthrough mode selection, CreateProcessW fallback)
+/// into `pane_debug.log`. Without this, those records are discarded — no
+/// other logger is ever installed.
+struct PaneLogBridge;
+
+impl log::Log for PaneLogBridge {
+    fn enabled(&self, _metadata: &log::Metadata) -> bool { true }
+    fn log(&self, record: &log::Record) {
+        pane_log(record.target(), &format!("[{}] {}", record.level(), record.args()));
+    }
+    fn flush(&self) {}
+}
+
+static PANE_LOG_BRIDGE: PaneLogBridge = PaneLogBridge;
+
+/// Install the `log`-crate bridge when `PSMUX_PANE_DEBUG=1`. Call once at
+/// process start; a no-op otherwise.
+pub fn init_rust_log_bridge() {
+    if env_enabled("PSMUX_PANE_DEBUG") && log::set_logger(&PANE_LOG_BRIDGE).is_ok() {
+        log::set_max_level(log::LevelFilter::Debug);
+    }
 }

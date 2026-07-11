@@ -116,7 +116,13 @@ fn supports_passthrough_mode() -> bool {
         info
     };
     // Windows 11 22H2 = build 22621
-    ver.dwBuildNumber >= 22621
+    let supported = ver.dwBuildNumber >= 22621;
+    log::debug!(
+        "Windows build {}: ConPTY passthrough mode {}",
+        ver.dwBuildNumber,
+        if supported { "supported" } else { "unsupported" }
+    );
+    supported
 }
 
 /// The flag set passed to every CreatePseudoConsole call (passthrough is
@@ -157,10 +163,15 @@ impl PsuedoCon {
             };
 
             if result == S_OK {
+                log::debug!("ConPTY created WITH passthrough mode ({}x{})", size.X, size.Y);
                 return Ok(Self { con, used_passthrough: true });
             }
             // If the API call failed despite being on a supported build,
             // fall through to the standard path.
+            log::warn!(
+                "CreatePseudoConsole(passthrough) failed: HRESULT 0x{:08X}; retrying without passthrough",
+                result as u32
+            );
             con = INVALID_HANDLE_VALUE;
         }
 
@@ -178,6 +189,7 @@ impl PsuedoCon {
             "failed to create psuedo console: HRESULT {}",
             result
         );
+        log::debug!("ConPTY created WITHOUT passthrough mode ({}x{})", size.X, size.Y);
         Ok(Self { con, used_passthrough: false })
     }
 

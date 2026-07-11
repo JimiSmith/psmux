@@ -181,6 +181,9 @@ pub struct WarmPane {
     pub rows: u16,
     pub cols: u16,
     pub output_ring: Arc<Mutex<VecDeque<u8>>>,
+    /// When the spare's shell was spawned. #450 diagnostics: reported on
+    /// death so the log shows how long a spare lived idle in the pool.
+    pub spawned_at: Instant,
 }
 
 /// A pane extracted from this session for cross-session forwarding.

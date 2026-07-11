@@ -108,9 +108,20 @@ pub fn create_window(pty_system: &dyn portable_pty::PtySystem, app: &mut AppStat
         let mut live = warm_pane_is_live(&mut wp);
         if live && need_resize {
             let size = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
-            live = wp.master.resize(size).is_ok();
+            live = match wp.master.resize(size) {
+                Ok(()) => true,
+                Err(e) => {
+                    crate::debug_log::pane_log("warm-dead", &format!(
+                        "spare pane_id={} ConPTY resize probe failed ({}x{} -> {}x{}) after {}ms idle: {}",
+                        wp.pane_id, wp.cols, wp.rows, cols, rows, wp.spawned_at.elapsed().as_millis(), e));
+                    false
+                }
+            };
         }
         if live {
+            crate::debug_log::pane_log("warm", &format!(
+                "new-window: transplanting spare pane_id={} pid={:?} after {}ms idle",
+                wp.pane_id, wp.child_pid, wp.spawned_at.elapsed().as_millis()));
             // Reconcile parser dimensions and scrollback cap.  The cap
             // sync is the consume-time safety net for #271 — even if a
             // future caller forgets to invoke warm_pane_sync on a state
@@ -133,6 +144,8 @@ pub fn create_window(pty_system: &dyn portable_pty::PtySystem, app: &mut AppStat
             return Ok(());
         }
         // Dead spare: make sure the corpse is fully gone, then cold-spawn.
+        crate::debug_log::pane_log("warm", &format!(
+            "new-window: spare pane_id={} unusable, falling back to cold spawn", wp.pane_id));
         wp.child.kill().ok();
     }
     // ── Normal path: spawn a new ConPTY + shell synchronously ──
@@ -214,8 +227,33 @@ pub fn create_window(pty_system: &dyn portable_pty::PtySystem, app: &mut AppStat
 /// read), be killed externally, or lose its conhost.  `Ok(None)` from
 /// `try_wait` is the only state in which a transplant is safe; both a
 /// reported exit and a wait error mean the child is unusable.
+///
+/// On death this logs the exit code and the tail of the spare's raw output
+/// (PSMUX_PANE_DEBUG=1) — the shell's dying words are the primary evidence
+/// for *why* spares die in the pool, and are otherwise on screen for a
+/// fraction of a second at most.
 pub fn warm_pane_is_live(wp: &mut crate::types::WarmPane) -> bool {
-    matches!(wp.child.try_wait(), Ok(None))
+    match wp.child.try_wait() {
+        Ok(None) => true,
+        Ok(Some(status)) => {
+            if crate::debug_log::pane_log_enabled() {
+                let code = status.exit_code();
+                crate::debug_log::pane_log("warm-dead", &format!(
+                    "spare pane_id={} pid={:?} exited after {}ms idle: exit code {} (0x{:08X})",
+                    wp.pane_id, wp.child_pid, wp.spawned_at.elapsed().as_millis(), code, code));
+                crate::debug_log::pane_log("warm-dead", &format!(
+                    "spare pane_id={} last output: {}",
+                    wp.pane_id, crate::debug_log::ring_tail(&wp.output_ring, 4096)));
+            }
+            false
+        }
+        Err(e) => {
+            crate::debug_log::pane_log("warm-dead", &format!(
+                "spare pane_id={} pid={:?} try_wait error after {}ms: {}",
+                wp.pane_id, wp.child_pid, wp.spawned_at.elapsed().as_millis(), e));
+            false
+        }
+    }
 }
 
 /// Pre-spawn a shell in the background so the next `new-window` (default shell,
@@ -271,7 +309,12 @@ pub fn spawn_warm_pane(pty_system: &dyn portable_pty::PtySystem, app: &mut AppSt
     let mut pty_writer = pair.master.take_writer()
         .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("take writer error: {e}")))?;
     conpty_preemptive_dsr_response(&mut *pty_writer);
-    Ok(crate::types::WarmPane { master: pair.master, writer: pty_writer, child, term, data_version, cursor_shape, bell_pending, cpr_pending, child_pid, pane_id, rows, cols, output_ring })
+    if crate::debug_log::pane_log_enabled() {
+        let shell = if expanded_shell.is_empty() { cached_shell().unwrap_or("<none>") } else { expanded_shell.as_str() };
+        crate::debug_log::pane_log("warm", &format!(
+            "spawned spare pane_id={} pid={:?} size={}x{} shell={}", pane_id, child_pid, cols, rows, shell));
+    }
+    Ok(crate::types::WarmPane { master: pair.master, writer: pty_writer, child, term, data_version, cursor_shape, bell_pending, cpr_pending, child_pid, pane_id, rows, cols, output_ring, spawned_at: Instant::now() })
 }
 
 pub fn split_active(app: &mut AppState, kind: LayoutKind) -> io::Result<()> {
@@ -421,9 +464,20 @@ pub fn split_active_with_command(app: &mut AppState, kind: LayoutKind, command: 
         let mut live = warm_pane_is_live(&mut wp);
         if live && need_resize {
             let sz = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
-            live = wp.master.resize(sz).is_ok();
+            live = match wp.master.resize(sz) {
+                Ok(()) => true,
+                Err(e) => {
+                    crate::debug_log::pane_log("warm-dead", &format!(
+                        "spare pane_id={} ConPTY resize probe failed ({}x{} -> {}x{}) after {}ms idle: {}",
+                        wp.pane_id, wp.cols, wp.rows, cols, rows, wp.spawned_at.elapsed().as_millis(), e));
+                    false
+                }
+            };
         }
         if live {
+            crate::debug_log::pane_log("warm", &format!(
+                "split: transplanting spare pane_id={} pid={:?} after {}ms idle",
+                wp.pane_id, wp.child_pid, wp.spawned_at.elapsed().as_millis()));
             // Same consume-time reconciliation as create_window — see
             // warm_pane_sync::reconcile_consumed_parser.
             if let Ok(mut parser) = wp.term.lock() {
@@ -445,6 +499,8 @@ pub fn split_active_with_command(app: &mut AppState, kind: LayoutKind, command: 
             return Ok(());
         }
         // Dead spare: make sure the corpse is fully gone, then cold-spawn.
+        crate::debug_log::pane_log("warm", &format!(
+            "split: spare pane_id={} unusable, falling back to cold spawn", wp.pane_id));
         wp.child.kill().ok();
     }
 
@@ -1446,10 +1502,14 @@ pub fn spawn_reader_thread(
         }
         let mut local = vec![0u8; 65536];
         let mut zero_reads: u32 = 0;
+        // #450 diagnostics: total bytes relayed, reported when this reader
+        // exits so a dying pane's log line shows how much output preceded it.
+        let mut total_bytes: u64 = 0;
         loop {
             match reader.read(&mut local) {
                 Ok(n) if n > 0 => {
                     zero_reads = 0;
+                    total_bytes += n as u64;
                     // Push raw bytes into staging (no parser lock involved).
                     let (lock, cv) = &*staging_r;
                     if let Ok(mut buf) = lock.lock() {
@@ -1495,10 +1555,19 @@ pub fn spawn_reader_thread(
                 }
                 Ok(_) => {
                     zero_reads += 1;
-                    if zero_reads > 10 { break; }
+                    if zero_reads > 10 {
+                        crate::debug_log::pane_log("reader", &format!(
+                            "pane_id={} EOF (zero-length reads) after {} bytes", pane_id, total_bytes));
+                        break;
+                    }
                     thread::sleep(Duration::from_millis(1));
                 }
-                Err(_) => break,
+                Err(e) => {
+                    crate::debug_log::pane_log("reader", &format!(
+                        "pane_id={} read error after {} bytes: kind={:?} os_error={:?} ({})",
+                        pane_id, total_bytes, e.kind(), e.raw_os_error(), e));
+                    break;
+                }
             }
         }
         // Issue #440: this pane is gone. Drop any pipe-pane writer still bound

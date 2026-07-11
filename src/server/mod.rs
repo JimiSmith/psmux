@@ -5641,8 +5641,16 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 .unwrap_or(false);
             if warm_dead {
                 if let Some(mut dead) = app.warm_pane.take() { dead.child.kill().ok(); }
-                if let Ok(nw) = spawn_warm_pane(&*pty_system, &mut app) {
-                    app.warm_pane = Some(nw);
+                match spawn_warm_pane(&*pty_system, &mut app) {
+                    Ok(nw) => {
+                        crate::debug_log::pane_log("warm-heal", &format!(
+                            "reap tick replaced dead spare with pane_id={}", nw.pane_id));
+                        app.warm_pane = Some(nw);
+                    }
+                    Err(e) => {
+                        crate::debug_log::pane_log("warm-heal", &format!(
+                            "reap tick failed to respawn spare: {}", e));
+                    }
                 }
             }
             // Snapshot per-window state BEFORE reap so we can diff and emit
