@@ -1508,11 +1508,30 @@ pub fn spawn_reader_thread(
         let mut zero_reads: u32 = 0;
         // #450 diagnostics: total bytes relayed, reported when this reader
         // exits so a dying pane's log line shows how much output preceded it.
+        // first-output latency separates "shell never wrote" (stuck child)
+        // from "reader gave up on a live pipe" (blank-but-typeable window),
+        // and recovered zero-read streaks would prove the EOF heuristic
+        // (10 consecutive zero-length reads) can fire on a healthy ConPTY.
         let mut total_bytes: u64 = 0;
+        let started = Instant::now();
+        let mut last_data = started;
         loop {
             match reader.read(&mut local) {
                 Ok(n) if n > 0 => {
+                    if crate::debug_log::pane_log_enabled() {
+                        if total_bytes == 0 {
+                            crate::debug_log::pane_log("reader", &format!(
+                                "pane_id={} first output after {}ms ({} bytes)",
+                                pane_id, started.elapsed().as_millis(), n));
+                        }
+                        if zero_reads >= 3 {
+                            crate::debug_log::pane_log("reader", &format!(
+                                "pane_id={} RECOVERED after {} zero-length reads (data resumed)",
+                                pane_id, zero_reads));
+                        }
+                    }
                     zero_reads = 0;
+                    last_data = Instant::now();
                     total_bytes += n as u64;
                     // Push raw bytes into staging (no parser lock involved).
                     let (lock, cv) = &*staging_r;
@@ -1561,15 +1580,18 @@ pub fn spawn_reader_thread(
                     zero_reads += 1;
                     if zero_reads > 10 {
                         crate::debug_log::pane_log("reader", &format!(
-                            "pane_id={} EOF (zero-length reads) after {} bytes", pane_id, total_bytes));
+                            "pane_id={} EOF (zero-length reads) after {} bytes, alive {}ms, last data {}ms ago",
+                            pane_id, total_bytes, started.elapsed().as_millis(),
+                            last_data.elapsed().as_millis()));
                         break;
                     }
                     thread::sleep(Duration::from_millis(1));
                 }
                 Err(e) => {
                     crate::debug_log::pane_log("reader", &format!(
-                        "pane_id={} read error after {} bytes: kind={:?} os_error={:?} ({})",
-                        pane_id, total_bytes, e.kind(), e.raw_os_error(), e));
+                        "pane_id={} read error after {} bytes, alive {}ms, last data {}ms ago: kind={:?} os_error={:?} ({})",
+                        pane_id, total_bytes, started.elapsed().as_millis(),
+                        last_data.elapsed().as_millis(), e.kind(), e.raw_os_error(), e));
                     break;
                 }
             }
